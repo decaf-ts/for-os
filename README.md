@@ -1,4 +1,4 @@
-[![Banner](./workdocs/assets/Banner.png)](https://decaf-ts.github.io/for-os/)
+[![Banner](./workdocs/assets/decaf-logo.svg)](https://decaf-ts.github.io/for-os/)
 ## for-os
 
 Native operating-system bridges for Decaf.ts: a Rust system tray and desktop
