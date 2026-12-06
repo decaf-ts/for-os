@@ -107,9 +107,9 @@
   },
   "homepage": "https://github.com/decaf-ts/for-os#readme",
   "dependencies": {
-    "@decaf-ts/db-decorators": "^0.21.0",
-    "@decaf-ts/decorator-validation": "^1.26.0",
-    "@decaf-ts/logging": "^0.30.3"
+    "@decaf-ts/db-decorators": "^1.0.0",
+    "@decaf-ts/decorator-validation": "^1.26.1",
+    "@decaf-ts/logging": "^1.0.0"
   },
   "devDependencies": {
     "@decaf-ts/for-testing": "^1.4.0",
@@ -129,6 +129,11 @@
     },
     "typescript-eslint": {
       "minimatch": "^11.0.10"
-    }
+    },
+    "@decaf-ts/db-decorators": "$@decaf-ts/db-decorators",
+    "@decaf-ts/decorator-validation": "$@decaf-ts/decorator-validation",
+    "@decaf-ts/logging": "$@decaf-ts/logging",
+    "@decaf-ts/for-testing": "$@decaf-ts/for-testing",
+    "@decaf-ts/utils": "$@decaf-ts/utils"
   }
 }
