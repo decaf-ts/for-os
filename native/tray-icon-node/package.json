@@ -21,7 +21,7 @@
   "bugs": {
     "url": "https://github.com/nglmercer/tray-icon-node/issues"
   },
-  "license": "MIT",
+  "license": "MPL-2.0",
   "author": {
     "name": "nglmercer",
     "email": "nglmercer@gmail.com"
