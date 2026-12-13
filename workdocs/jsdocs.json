@@ -16,7 +16,7 @@
       "./src"
     ],
     "exclude": [
-      "cli.(ts|js)"
+      "./src/bin/cli.ts"
     ],
     "includePattern": "\\.(jsx|js|ts|tsx)$"
   },

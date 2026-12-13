@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "name": "open_program",
+      "description": "Open an installed application by name.",
+      "module": "./open-program.mjs",
+      "arguments": {
+        "type": "object",
+        "properties": {
+          "program": {
+            "type": "string",
+            "description": "Installed application name, such as Firefox."
+          }
+        },
+        "required": ["program"],
+        "additionalProperties": false
+      },
+      "confirmation": "required"
+    },
+    {
+      "name": "find_online",
+      "description": "Search the web for information about a query.",
+      "module": "./find-online.mjs",
+      "arguments": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What to search for."
+          },
+          "max_results": {
+            "type": "integer",
+            "description": "Maximum number of results to return.",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 5
+          }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      },
+      "confirmation": "required",
+      "timeoutMs": 5000
+    }
+  ]
+}

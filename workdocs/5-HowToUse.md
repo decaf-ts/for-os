@@ -55,3 +55,156 @@ notifications.notify({
   ],
 });
 ```
+
+#### Voice dictation
+
+The `for-os` binary exposes the voice-to-text dictation feature as a `voice`
+subcommand. It records microphone audio with `ffmpeg` and transcribes it with
+the local Whistle model (`cactus-needle`), an OpenAI-compatible remote
+endpoint, the external `voxtype` daemon, or the macOS Superwhisper app, then
+pastes the transcript into the focused window. A system-tray indicator mirrors
+the recording state while the command runs.
+
+```bash
+npm run voice:install        # optional runtime deps: cactus-needle + uiohook-napi
+for-os voice engines         # list engines, availability and install guidance
+for-os voice                 # start dictation from the global hotkey
+for-os voice --help          # full flag, env and config-file reference
+```
+
+Local engines (`native`, `voxtype`, `superwhisper`) never make a network call.
+Audio leaves the machine only when `--engine remote` (or `VOICE_ENGINE=remote`,
+or the JSON `engine` key) is explicitly selected.
+
+##### Remote transcription endpoint
+
+The `remote` engine posts each recording as multipart/form-data to
+`POST {endpoint}/v1/audio/transcriptions` with `file`, `model`, `language` and
+`response_format=json`. If the endpoint already ends in
+`/v1/audio/transcriptions` it is used as-is. A missing or empty `text` in the
+response is treated as an empty transcript. The engine requires `ffmpeg` for
+capture but downloads no model.
+
+```bash
+# Local server (no API key)
+for-os voice --engine remote --endpoint http://localhost:8080
+
+# Hosted OpenAI-compatible API
+for-os voice --engine remote \
+  --endpoint https://api.openai.com \
+  --model whisper-1 \
+  --api-key "$OPENAI_API_KEY"
+```
+
+| Setting | CLI flag | Environment | JSON key | Default |
+| --- | --- | --- | --- | --- |
+| Endpoint (required) | `--endpoint` | `VOICE_ENDPOINT` | `endpoint` | none |
+| Model | `--model` | `VOICE_MODEL` | `model` | `whisper-1` |
+| API key (optional) | `--api-key` | `VOICE_API_KEY` | `apiKey` | none |
+
+Precedence is the same as every other voice key: defaults < JSON file <
+`VOICE_*` < CLI. The endpoint must be an absolute `http`/`https` URL. The API
+key is sent as `Authorization: Bearer` and is never logged or echoed in error
+messages; an HTTP failure surfaces only the status and a bounded, redacted body
+excerpt. `voice engines` probes `GET {base}/v1/models` with a short timeout and
+reports an unreachable endpoint as unavailable instead of hanging.
+
+The same feature is importable as a headless module:
+
+```ts
+import {
+  parseConfig,
+  createEngine,
+  runVoiceService,
+  ENGINE_IDS,
+  createRuntime,
+} from "@decaf-ts/for-os/voice";
+
+const config = parseConfig([], process.env); // defaults < JSON < VOICE_* < flags
+const runtime = createRuntime();
+await runVoiceService(config, runtime.platform, runtime.env, {
+  runtime,
+  engine: createEngine(config.engine),
+});
+```
+
+`npm run voice:install` installs the optional dependencies without saving them
+to `package.json`; `npm run voice:integrity:record` regenerates the checked-in
+SHA-512 integrity manifest after a reviewed re-install.
+
+##### Managed service mode
+
+Foreground `for-os voice` is already one long-lived process: it loads the model
+and hotkey listener once and stays warm between dictations. Managed service mode
+makes that always-on across terminal closes, crashes and reboots by registering
+a per-user unit that runs the same command:
+
+```bash
+for-os voice service install [voice options]   # install + enable at login
+for-os voice service start                     # start now
+for-os voice service status                     # installed/running/PID/engine/last exit (no model load)
+for-os voice service stop                       # graceful SIGTERM stop
+for-os voice service uninstall                  # remove the unit and snapshot
+```
+
+- **macOS** installs a launchd LaunchAgent (`RunAtLoad`, `KeepAlive` with
+  `ThrottleInterval` backoff).
+- **Linux** installs a `systemd --user` unit (`Restart=on-failure`). If systemd
+  is not running, `install` fails with explicit guidance and the documented
+  `nohup for-os voice ... &` fallback instead of doing nothing.
+- **Windows** managed mode is not implemented; the command prints explicit
+  startup-entry / Scheduled Task guidance and changes nothing.
+
+The unit runs `for-os voice --config <snapshot> --service-log <log>`. The
+installer writes the resolved configuration to a `0600` snapshot; **`--api-key`
+is refused by `service install` and never appears in the unit file, process argv
+or logs**, so a remote key must come from `VOICE_API_KEY` or the JSON `apiKey` (the
+`0600` snapshot). `service status` reads only the snapshot, unit state, PID file
+and last-exit record, so it never loads a second model. A per-user PID/lock file
+refuses a second service or manual `for-os voice` run with a clear message
+instead of double-hooking the global hotkey. The managed process writes a
+size-rotated log (`~/.local/state/for-os/voice.log` on Linux,
+`~/Library/Logs/for-os/voice.log` on macOS; rotated at 5 MiB with three
+backups). Foreground `for-os voice` behavior is unchanged.
+
+The managed lifecycle has a hermetic default suite plus an opt-in live run that
+actually installs, starts, checks `status`, stops and uninstalls on the current
+OS:
+
+```bash
+VOICE_LIVE_SERVICE=1 npx jest \
+  --runTestsByPath tests/integration/voice/live-service.integration.test.ts \
+  --runInBand
+```
+
+##### Live and integration tests
+
+The default `npm run test:all` suite is hermetic: it exercises the remote engine
+against an in-process `http.Server` stub and never reaches an external network.
+Two opt-in live suites are skipped unless their environment variables are set.
+They transcribe the checked-in fixture
+`tests/integration/voice/fixtures/dictation.wav` (a short WAV) and assert a
+non-empty transcript.
+
+```bash
+# Real local Whistle model: installs the optional package, downloads the model,
+# then transcribes the fixture and records the model hash.
+npm run voice:install
+VOICE_LIVE_LOCAL=1 npx jest \
+  --runTestsByPath tests/integration/voice/live-local.integration.test.ts \
+  --runInBand
+
+# Real OpenAI-compatible endpoint.
+VOICE_LIVE_REMOTE=1 \
+VOICE_LIVE_ENDPOINT=https://api.openai.com \
+VOICE_LIVE_MODEL=whisper-1 \
+VOICE_LIVE_API_KEY="$OPENAI_API_KEY" \
+  npx jest \
+    --runTestsByPath tests/integration/voice/live-remote.integration.test.ts \
+    --runInBand
+```
+
+The `.github/workflows/voice-live.yml` workflow runs the live suites on a manual
+dispatch, and nightly only when the `VOICE_LIVE_LOCAL` / `VOICE_LIVE_REMOTE`
+repository variables are `true`; the remote suite needs the
+`VOICE_LIVE_ENDPOINT`, `VOICE_LIVE_MODEL` and `VOICE_LIVE_API_KEY` secrets.

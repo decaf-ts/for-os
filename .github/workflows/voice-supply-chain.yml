@@ -1,0 +1,75 @@
+name: "Voice Optional Dependency Supply-Chain Audit"
+
+# The ad hoc voice packages are scanned separately from package-lock.json.
+# Voice was extracted from with-ai into this package, so the optional-dependency
+# audit and the integrity manifest live here.
+
+on:
+  schedule:
+    # Weekly, Monday 03:17 UTC (offset from the other security scans).
+    - cron: "17 3 * * 1"
+  pull_request:
+    branches: ["master"]
+    paths:
+      - "package.json"
+      - "package-lock.json"
+      - "scripts/voice-integrity.mjs"
+      - "src/voice/integrity.ts"
+      - "src/voice/integrity-verify.ts"
+      - "src/voice/optional.ts"
+      - ".github/workflows/voice-supply-chain.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  osv-scan-npm:
+    name: "osv-scanner: voice optional npm deps"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7 # v7
+      - name: Set up Node
+        uses: actions/setup-node@v7 # v7
+        with:
+          node-version: 22
+      - name: Resolve the pinned optional packages into a lockfile
+        run: |
+          mkdir -p /tmp/voice-osv
+          cd /tmp/voice-osv
+          npm init -y >/dev/null
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund \
+            cactus-needle@0.3.0 uiohook-napi@1.5.4
+      - name: Scan the resolved optional-dependency closure
+        # google/osv-scanner-action v2.7.1
+        uses: google/osv-scanner-action@v2.7.1
+        with:
+          scan-args: |-
+            --lockfile=/tmp/voice-osv/package-lock.json
+            --format=table
+
+  integrity-drift:
+    name: "integrity manifest drift"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7 # v7
+      - name: Set up Node
+        uses: actions/setup-node@v7 # v7
+        with:
+          node-version: 22
+      - name: Install the pinned optional npm dependencies
+        run: |
+          npm install --no-save --no-package-lock --legacy-peer-deps \
+            cactus-needle@0.3.0 uiohook-napi@1.5.4
+      - name: Regenerate the voice integrity manifest
+        run: |
+          npm run voice:integrity:record
+      - name: Fail on manifest drift
+        run: |
+          if ! git diff --exit-code -- \
+            src/voice/integrity.ts; then
+            echo "::error::The voice integrity manifest drifted. Review the upstream diff, then regenerate the reviewed manifest."
+            exit 1
+          fi

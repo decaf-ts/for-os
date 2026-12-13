@@ -14,11 +14,25 @@
         "default": "./lib/cjs/index.cjs"
       },
       "default": "./lib/esm/index.js"
+    },
+    "./voice": {
+      "import": {
+        "types": "./lib/types/voice/index.d.mts",
+        "default": "./lib/esm/voice/index.js"
+      },
+      "require": {
+        "types": "./lib/types/voice/index.d.cts",
+        "default": "./lib/cjs/voice/index.cjs"
+      },
+      "default": "./lib/esm/voice/index.js"
     }
   },
   "main": "./lib/cjs/index.cjs",
   "module": "./lib/esm/index.js",
   "types": "./lib/types/index.d.mts",
+  "bin": {
+    "for-os": "./lib/cjs/bin/cli.cjs"
+  },
   "sideEffects": false,
   "scripts": {
     "do-install": "NPM_TOKEN=$(cat .npmtoken) npm install",
@@ -29,8 +43,8 @@
     "set-git-auth": "decaf utils credentials git-helper",
     "flash-forward": "npx npm-check-updates -u && npm run do-install",
     "reset": "rm -rf * && git checkout . && git pull && npm run do-install",
-    "build": "build-scripts --dev",
-    "build:prod": "build-scripts --prod",
+    "build": "build-scripts --dev && chmod +x lib/cjs/bin/cli.cjs",
+    "build:prod": "build-scripts --prod && chmod +x lib/cjs/bin/cli.cjs",
     "prepack": "npm run build:prod && npm run for-os:package:prepare",
     "postinstall": "node scripts/for-os-install.mjs",
     "for-os:init": "node scripts/for-os-init.mjs",
@@ -44,6 +58,18 @@
     "for-os:integrity:record": "node scripts/for-os-integrity.mjs",
     "for-os:integrity:check": "node scripts/for-os-integrity.mjs --check",
     "for-os:test:rust": "cargo test --locked --manifest-path native/tray-icon-node/Cargo.toml",
+    "voice:install": "npm install --no-save --no-package-lock --legacy-peer-deps --include=dev cactus-needle@0.3.0 uiohook-napi@1.5.4",
+    "voice:integrity:record": "node scripts/voice-integrity.mjs",
+    "voice:start": "node lib/cjs/bin/cli.cjs voice",
+    "voice:paste-demo": "node lib/cjs/bin/cli.cjs voice paste-demo",
+    "voice:engines": "node lib/cjs/bin/cli.cjs voice engines",
+    "voice:service:install": "node lib/cjs/bin/cli.cjs voice service install",
+    "voice:service:start": "node lib/cjs/bin/cli.cjs voice service start",
+    "voice:service:status": "node lib/cjs/bin/cli.cjs voice service status",
+    "voice:service:stop": "node lib/cjs/bin/cli.cjs voice service stop",
+    "voice:service:uninstall": "node lib/cjs/bin/cli.cjs voice service uninstall",
+    "voice:engine:voxtype": "node -e \"const p=process.platform;const m=p==='darwin'?'Install voxtype with: brew install --cask voxtype':p==='linux'?'Install voxtype from your package source (AUR: voxtype-bin; .deb/.rpm: https://github.com/peteonrails/voxtype/releases; or the AppImage), then run: voxtype setup systemd':'voxtype supports Linux and macOS only.';console.log(m)\"",
+    "voice:engine:superwhisper": "node scripts/install-superwhisper.mjs",
     "for-os:integration": "npm run build && node scripts/for-os-integration.mjs",
     "for-os:smoke": "npm run build && node scripts/for-os-integration.mjs --smoke",
     "for-os:buttons": "npm run build && node scripts/for-os-integration.mjs --buttons",
@@ -109,7 +135,9 @@
   "dependencies": {
     "@decaf-ts/db-decorators": "^1.0.0",
     "@decaf-ts/decorator-validation": "^1.26.1",
-    "@decaf-ts/logging": "^1.0.0"
+    "@decaf-ts/logging": "^1.0.0",
+    "commander": "^14.0.3",
+    "zod": "^4.3.6"
   },
   "devDependencies": {
     "@decaf-ts/for-testing": "^1.4.0",

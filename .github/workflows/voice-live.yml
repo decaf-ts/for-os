@@ -1,0 +1,69 @@
+name: "Voice Live Tests"
+
+# Opt-in live transcription suites. The default `npm run test:all` suite is
+# hermetic (in-process HTTP stub, mocked model), so these are the only jobs
+# that download the real Whistle model or reach a real transcription endpoint.
+# They are skipped by default and only run on a manual dispatch or a nightly
+# schedule when the matching repository variables are enabled.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  live-local:
+    name: "live local Whistle model"
+    if: github.event_name == 'workflow_dispatch' || vars.VOICE_LIVE_LOCAL == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install dependencies
+        # The Rust tray addon is not needed for voice transcription.
+        run: npm ci --ignore-scripts
+      - name: Install the optional voice packages
+        run: npm run voice:install
+      - name: Transcribe the checked-in fixture with the real local model
+        env:
+          VOICE_LIVE_LOCAL: "1"
+        run: |
+          npx jest \
+            --runTestsByPath tests/integration/voice/live-local.integration.test.ts \
+            --runInBand
+
+  live-remote:
+    name: "live remote endpoint"
+    if: github.event_name == 'workflow_dispatch' || vars.VOICE_LIVE_REMOTE == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Transcribe the checked-in fixture against the live endpoint
+        # The suite skips itself when the endpoint/model/key are not provided.
+        env:
+          VOICE_LIVE_REMOTE: "1"
+          VOICE_LIVE_ENDPOINT: ${{ secrets.VOICE_LIVE_ENDPOINT }}
+          VOICE_LIVE_MODEL: ${{ secrets.VOICE_LIVE_MODEL }}
+          VOICE_LIVE_API_KEY: ${{ secrets.VOICE_LIVE_API_KEY }}
+        run: |
+          npx jest \
+            --runTestsByPath tests/integration/voice/live-remote.integration.test.ts \
+            --runInBand
