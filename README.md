@@ -157,12 +157,18 @@ capture but downloads no model.
 # Local server (no API key)
 for-os voice --engine remote --endpoint http://localhost:8080
 
-# Hosted OpenAI-compatible API
+# Hosted OpenAI-compatible API — keep the key out of argv
+export VOICE_API_KEY="$OPENAI_API_KEY"   # or set "apiKey" in the JSON config
 for-os voice --engine remote \
   --endpoint https://api.openai.com \
-  --model whisper-1 \
-  --api-key "$OPENAI_API_KEY"
+  --model whisper-1
 ```
+
+Prefer `VOICE_API_KEY` or the JSON `apiKey` key over `--api-key`: command-line
+arguments are visible to other processes through `ps` and are persisted in shell
+history. `--api-key` is still accepted by the foreground command, but the key is
+never logged or echoed, and `voice service install` refuses it outright (see
+[Managed service mode](#managed-service-mode)).
 
 | Setting | CLI flag | Environment | JSON key | Default |
 | --- | --- | --- | --- | --- |
@@ -176,6 +182,14 @@ key is sent as `Authorization: Bearer` and is never logged or echoed in error
 messages; an HTTP failure surfaces only the status and a bounded, redacted body
 excerpt. `voice engines` probes `GET {base}/v1/models` with a short timeout and
 reports an unreachable endpoint as unavailable instead of hanging.
+
+Response handling is bounded so a hostile or misconfigured endpoint cannot
+exhaust memory or flood the paste target. A declared `Content-Length` over
+1 MiB (1,048,576 bytes) is rejected before the body is read; otherwise the
+stream is cancelled once it reaches that cap. An accepted 2xx body that exceeds
+the cap is rejected instead of parsed, and a successfully parsed transcript is
+capped at 32,000 characters. These limits are fixed for the CLI; the importable
+engine exposes `maxResponseBytes` and `maxTranscriptChars` overrides.
 
 The same feature is importable as a headless module:
 

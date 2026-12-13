@@ -35,6 +35,20 @@ export const defaultRequestTimeoutMs = 60_000;
 /** Default reachability deadline for `voice engines` probes. */
 export const defaultProbeTimeoutMs = 2_000;
 
+/**
+ * Default cap, in bytes, on a remote response body the engine will read. The
+ * 1 MiB default comfortably fits the JSON transcript for a short dictation
+ * while bounding memory when a server misbehaves or streams an oversized body.
+ */
+export const defaultMaxResponseBytes = 1_048_576;
+
+/**
+ * Default cap, in characters, on the transcript text returned to callers. The
+ * 32,000-character ceiling is far above any realistic dictation yet keeps a
+ * hostile or misconfigured server from returning unbounded text.
+ */
+export const defaultMaxTranscriptChars = 32_000;
+
 /** `fetch`-compatible signature used by the remote engine. */
 type FetchLike = typeof fetch;
 
@@ -46,6 +60,20 @@ export type RemoteEngineOptions = {
   probeTimeoutMs?: number;
   /** Fetch implementation; defaults to the global `fetch`. */
   fetcher?: FetchLike;
+  /**
+   * Maximum response body size in bytes to read before the response is
+   * rejected (default {@link defaultMaxResponseBytes}). An oversized declared
+   * `Content-Length` is rejected before any body is read; an oversized
+   * streamed body is cancelled and rejected; an oversized non-2xx body is
+   * folded into a bounded, redacted error detail instead of being parsed.
+   */
+  maxResponseBytes?: number;
+  /**
+   * Maximum number of characters kept from an accepted transcript (default
+   * {@link defaultMaxTranscriptChars}); longer text is truncated to this many
+   * characters rather than rejected.
+   */
+  maxTranscriptChars?: number;
 };
 
 const remotePlatforms: readonly NodeJS.Platform[] = ["darwin", "linux", "win32"];
@@ -168,6 +196,84 @@ function excerpt(text: string, apiKey?: string, max = 512): string {
 }
 
 /**
+ * Truncates accepted transcript text to at most `maxChars` characters.
+ * @param {string} text the accepted transcript text
+ * @param {number} maxChars the maximum number of characters to keep
+ * @return {string} the text unchanged, or only its leading `maxChars` characters
+ */
+function capTranscript(text: string, maxChars: number): string {
+  return text.length > maxChars ? text.slice(0, maxChars) : text;
+}
+
+/**
+ * Reads a response body while enforcing a byte cap. A declared
+ * `Content-Length` above the cap is rejected before any body is read; a
+ * streamed body is cancelled as soon as it exceeds the cap; a body without a
+ * stream is bounded after decoding. The returned flag reports whether the cap
+ * was hit.
+ * @param {Response} response the fetch response to read
+ * @param {number} maxBytes the maximum number of bytes to read
+ * @return {Promise<{text: string, truncated: boolean}>} the (possibly partial) body and whether it was truncated
+ */
+async function readBodyLimited(
+  response: Response,
+  maxBytes: number
+): Promise<{ text: string; truncated: boolean }> {
+  const declared = response.headers.get("content-length");
+  if (declared !== null) {
+    const length = Number(declared);
+    if (Number.isFinite(length) && length > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      return { text: "", truncated: true };
+    }
+  }
+  if (!response.body) {
+    const raw = await response.text();
+    if (Buffer.byteLength(raw, "utf8") > maxBytes) {
+      return {
+        text: Buffer.from(raw, "utf8").subarray(0, maxBytes).toString("utf8"),
+        truncated: true,
+      };
+    }
+    return { text: raw, truncated: false };
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const remaining = maxBytes - total;
+      if (value.byteLength > remaining) {
+        if (remaining > 0) {
+          chunks.push(value.subarray(0, remaining));
+          total += remaining;
+        }
+        truncated = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // The reader is already released or cancelled; nothing left to free.
+    }
+  }
+  const buffer = Buffer.concat(
+    chunks.map((chunk) => Buffer.from(chunk)),
+    total
+  );
+  return { text: buffer.toString("utf8"), truncated };
+}
+
+/**
  * OpenAI-compatible remote transcription engine. Recording uses the shared
  * FFmpeg capture path ({@link startCapture}); the finished WAV is posted to
  * `{endpoint}/v1/audio/transcriptions` with `file`, `model`, `language` and
@@ -179,6 +285,13 @@ function excerpt(text: string, apiKey?: string, max = 512): string {
  * by downloading a model or hanging `voice engines`. `prepare()` fails fast
  * on invalid/missing configuration and never downloads a model. `dispose()`
  * aborts any in-flight request and is safe to call at any time.
+ *
+ * `transcript()` bounds how much response body it reads
+ * ({@link RemoteEngineOptions.maxResponseBytes}) and caps the accepted
+ * transcript length ({@link RemoteEngineOptions.maxTranscriptChars}): an
+ * oversized 2xx body is rejected rather than parsed, an oversized non-2xx body
+ * is folded into a bounded, key-redacted error detail, and longer transcripts
+ * are truncated to the character cap.
  */
 export class RemoteEngine implements VoiceEngine {
   readonly id = "remote" as const;
@@ -202,6 +315,14 @@ export class RemoteEngine implements VoiceEngine {
 
   private get probeTimeoutMs(): number {
     return this.options.probeTimeoutMs ?? defaultProbeTimeoutMs;
+  }
+
+  private get maxResponseBytes(): number {
+    return this.options.maxResponseBytes ?? defaultMaxResponseBytes;
+  }
+
+  private get maxTranscriptChars(): number {
+    return this.options.maxTranscriptChars ?? defaultMaxTranscriptChars;
   }
 
   async probe(context: EngineContext): Promise<EngineAvailability> {
@@ -304,10 +425,24 @@ export class RemoteEngine implements VoiceEngine {
         body: form,
         signal: controller.signal,
       });
-      const body = await response.text();
+      const { text: body, truncated } = await readBodyLimited(
+        response,
+        this.maxResponseBytes
+      );
       if (!response.ok) {
+        const excerptText = excerpt(body, context.config.apiKey);
+        const detail = truncated
+          ? `response body exceeded ${this.maxResponseBytes} bytes${
+              excerptText ? `: ${excerptText}` : ""
+            }`
+          : excerptText;
         throw new InternalError(
-          `Remote transcription failed (HTTP ${response.status}): ${excerpt(body, context.config.apiKey)}`
+          `Remote transcription failed (HTTP ${response.status}): ${detail}`
+        );
+      }
+      if (truncated) {
+        throw new InternalError(
+          `Remote transcription response exceeded ${this.maxResponseBytes} bytes (HTTP ${response.status}) and was rejected.`
         );
       }
       let payload: unknown;
@@ -321,7 +456,7 @@ export class RemoteEngine implements VoiceEngine {
           )}`
         );
       }
-      return { text: extractTranscript(payload) };
+      return { text: capTranscript(extractTranscript(payload), this.maxTranscriptChars) };
     } catch (error) {
       if (error instanceof InternalError) throw error;
       if (isAbort(error)) {

@@ -9,6 +9,8 @@ import type {
 } from "../../../src/voice/engine-types";
 import {
   assertEndpoint,
+  defaultMaxResponseBytes,
+  defaultMaxTranscriptChars,
   defaultRequestTimeoutMs,
   defaultProbeTimeoutMs,
   extractTranscript,
@@ -515,5 +517,163 @@ describe("RemoteEngine transcript", () => {
     );
 
     expect(removed).toEqual([{ path: tempDir, options: { recursive: true } }]);
+  });
+});
+
+function streamBody(
+  chunks: Uint8Array[],
+  init: { status?: number; headers?: Record<string, string> } = {}
+): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: init.status ?? 200,
+    headers: init.headers,
+  });
+}
+
+describe("RemoteEngine bounded response body and transcript cap (SAA-4468)", () => {
+  it("rejects a non-2xx streaming body over the byte cap with a bounded, redacted message", async () => {
+    const { runtime } = fakeRuntime();
+    const marker = "TAIL_MARKER_SHOULD_NOT_ECHO";
+    const body =
+      "upstream rejected secret-key " + "A".repeat(8_192) + marker;
+    const { fetcher } = recordingFetcher(async () =>
+      streamBody([new TextEncoder().encode(body)], { status: 500 })
+    );
+
+    let error: unknown;
+    try {
+      await new RemoteEngine({ fetcher, maxResponseBytes: 256 }).transcript(
+        contextFor(runtime),
+        sessionFor()
+      );
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(InternalError);
+    const message = (error as Error).message;
+    expect(message).toMatch(/HTTP 500/);
+    expect(message).toMatch(/exceeded 256 bytes/);
+    expect(message).toContain("***");
+    expect(message).not.toContain("secret-key");
+    expect(message).not.toContain(marker);
+    expect(message.length).toBeLessThan(body.length);
+  });
+
+  it("rejects an oversized declared Content-Length before reading the body", async () => {
+    const { runtime } = fakeRuntime();
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("STREAMED_CONTENT "));
+        controller.enqueue(new Uint8Array(8_192).fill(65));
+        controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const response = new Response(stream, {
+      status: 500,
+      headers: { "content-length": String(10_000_000) },
+    });
+    const { fetcher } = recordingFetcher(async () => response);
+
+    let error: unknown;
+    try {
+      await new RemoteEngine({ fetcher, maxResponseBytes: 512 }).transcript(
+        contextFor(runtime),
+        sessionFor()
+      );
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(InternalError);
+    const message = (error as Error).message;
+    expect(message).toMatch(/HTTP 500/);
+    expect(message).toMatch(/exceeded 512 bytes/);
+    expect(message).not.toContain("STREAMED_CONTENT");
+    expect(cancelled).toBe(true);
+  });
+
+  it("rejects an oversized 2xx body with the 'exceeded N bytes' bounded error", async () => {
+    const { runtime } = fakeRuntime();
+    const { fetcher } = recordingFetcher(async () =>
+      streamBody([new TextEncoder().encode("Z".repeat(10_000))], { status: 200 })
+    );
+
+    let error: unknown;
+    try {
+      await new RemoteEngine({ fetcher, maxResponseBytes: 100 }).transcript(
+        contextFor(runtime),
+        sessionFor()
+      );
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(InternalError);
+    const message = (error as Error).message;
+    expect(message).toMatch(/exceeded 100 bytes/);
+    expect(message).toMatch(/HTTP 200/);
+    expect(message).toMatch(/rejected/);
+    expect(message).not.toContain("ZZZZZZZZZZ");
+  });
+
+  it("caps accepted transcript text to maxTranscriptChars and preserves the prefix", async () => {
+    const { runtime } = fakeRuntime();
+    const baseline = "baseline-";
+    const longRun = "abcdefghij".repeat(600);
+    const { fetcher } = recordingFetcher(async () =>
+      jsonResponse({ text: baseline + longRun })
+    );
+
+    const transcript = await new RemoteEngine({
+      fetcher,
+      maxTranscriptChars: 100,
+    }).transcript(contextFor(runtime), sessionFor());
+
+    expect(transcript.text).toHaveLength(100);
+    expect(transcript.text.startsWith(baseline)).toBe(true);
+    expect(transcript.text).toBe((baseline + longRun).slice(0, 100));
+  });
+
+  it("does not trim a transcript that already fits the cap", async () => {
+    const { runtime } = fakeRuntime();
+    const text = "short transcript";
+    const { fetcher } = recordingFetcher(async () => jsonResponse({ text }));
+
+    const transcript = await new RemoteEngine({
+      fetcher,
+      maxTranscriptChars: text.length,
+    }).transcript(contextFor(runtime), sessionFor());
+
+    expect(transcript.text).toBe(text);
+  });
+
+  it("exposes positive, generous defaults for both caps", async () => {
+    expect(typeof defaultMaxResponseBytes).toBe("number");
+    expect(defaultMaxResponseBytes).toBeGreaterThan(0);
+    expect(defaultMaxResponseBytes).toBeGreaterThanOrEqual(1_048_576);
+    expect(typeof defaultMaxTranscriptChars).toBe("number");
+    expect(defaultMaxTranscriptChars).toBeGreaterThan(0);
+    expect(defaultMaxTranscriptChars).toBeGreaterThanOrEqual(32_000);
+
+    const { runtime } = fakeRuntime();
+    const normal = "n".repeat(2_000);
+    const { fetcher } = recordingFetcher(async () => jsonResponse({ text: normal }));
+    const transcript = await new RemoteEngine({ fetcher }).transcript(
+      contextFor(runtime),
+      sessionFor()
+    );
+
+    expect(transcript.text).toBe(normal);
   });
 });

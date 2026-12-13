@@ -69,7 +69,10 @@ function addConfigOptions(command: Command): Command {
       "OpenAI-compatible transcription endpoint (required for --engine remote; http/https only)"
     )
     .option("--model <model>", "remote transcription model (default whisper-1)")
-    .option("--api-key <token>", "optional bearer token for the remote endpoint (never logged)")
+    .option(
+      "--api-key <token>",
+      'optional bearer token for the remote endpoint; prefer VOICE_API_KEY or the JSON "apiKey" key, since argv is visible to ps and shell history (never logged)'
+    )
     .option("--output <mode>", "output mode (only 'active' is supported)")
     .option(
       "--target-lock",
@@ -142,8 +145,9 @@ Engines are interchangeable. Select one with --engine, VOICE_ENGINE or the
 
 The remote engine posts recordings to an OpenAI-compatible endpoint. Set it with
 --endpoint, VOICE_ENDPOINT or the "endpoint" JSON key (http/https only). --model
-defaults to whisper-1 and --api-key is optional for local servers; the key is sent
-as "Authorization: Bearer" and is never logged or echoed in errors.
+defaults to whisper-1. The optional key is sent as "Authorization: Bearer" and is
+never logged or echoed in errors; prefer VOICE_API_KEY or the JSON "apiKey" key,
+because --api-key keeps the token in process argv (visible via ps) and shell history.
 
   decaf with-ai voice --engine remote --endpoint http://localhost:8080
 

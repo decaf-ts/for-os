@@ -498,7 +498,7 @@ decaf with-ai voice [options]
   --engine native                 native|remote|voxtype|superwhisper (list details with: voice engines)
   --endpoint <url>                OpenAI-compatible endpoint, e.g. http://localhost:8080 (required for --engine remote)
   --model whisper-1               Remote transcription model (engine remote)
-  --api-key <token>               Optional bearer token for the remote endpoint (never logged)
+  --api-key <token>               Optional bearer token (never logged; argv is visible to ps and shell history -- prefer VOICE_API_KEY or JSON apiKey)
   --output active                 Paste into the focused app (the only output mode; tmux is not used)
   --target-lock                   Lock the paste target to the window focused at recording start (default)
   --no-target-lock                Paste into whichever window has focus when transcription finishes
@@ -523,10 +523,13 @@ for availability and install guidance.
 Local engines (native, voxtype, superwhisper) never make a network call: audio leaves the
 machine only when --engine remote is explicitly selected. The remote engine requires an
 endpoint; --model defaults to whisper-1 and --api-key is optional for local servers.
+Prefer VOICE_API_KEY or the JSON "apiKey" key for the secret: --api-key keeps the
+token in process argv (visible via ps) and in shell history. The key is never logged
+and never echoed in error messages.
 Optional dependencies: run \`npm run voice:install\` once before the first start.
 Examples:
   decaf with-ai voice --engine remote --endpoint http://localhost:8080 --model whisper-1
-  decaf with-ai voice --engine remote --endpoint https://api.openai.com --api-key "$OPENAI_API_KEY"
+  VOICE_API_KEY="$OPENAI_API_KEY" decaf with-ai voice --engine remote --endpoint https://api.openai.com
   decaf with-ai voice --engine voxtype
   decaf with-ai voice --engine superwhisper --hotkey Cmd+Shift+Space
   decaf with-ai voice --mode hold --hotkey Ctrl+Alt+F9
