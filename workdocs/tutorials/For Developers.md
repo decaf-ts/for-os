@@ -73,6 +73,18 @@ The repository exposes the following npm scripts:
 - `for-os:test:rust` – runs the crate's Rust tests through `cargo test --locked`.
 - `for-os:integration` / `for-os:smoke` / `for-os:buttons` – real native tray and notification-button checks (interactive, non-interactive, and button-only).
 
+#### Voice Dictation
+
+- `voice:install` – installs the optional runtime packages with `--no-save` so they stay out of `package.json`: `cactus-needle` (the local Whistle model used by the `native` engine) and `uiohook-napi` (the global hotkey hook required by every engine).
+- `voice:start` – starts `for-os voice` from the compiled CLI: records with `ffmpeg`, transcribes with the selected engine, and pastes the transcript into the focused window.
+- `voice:engines` – lists the available engines (`native`, `remote`, `voxtype`, `superwhisper`) with availability and install guidance.
+- `voice:paste-demo` – exercises the paste path without recording.
+- `voice:service:install` / `voice:service:start` / `voice:service:stop` / `voice:service:status` / `voice:service:uninstall` – register and control the per-user launchd/systemd service that runs the same command at login and restarts it after a crash.
+- `voice:engine:voxtype` – prints the platform-specific install guidance for the external `voxtype` daemon; `voice:engine:superwhisper` – installs the macOS Superwhisper engine helper.
+- `voice:integrity:record` – regenerates the checked-in SHA-512 integrity manifest for the optional voice packages after a reviewed re-install.
+
+The `voice:*` scripts run the compiled CLI under `lib/cjs`, so run `npm run build` first. The `for-os voice` binary and the importable `@decaf-ts/for-os/voice` module are documented under Voice dictation and Managed service mode in the README.
+
 #### Repository AI Automation (via Codex)
 
 - `repo:init` – launches the Codex repository initialization workflow for this project.
@@ -109,6 +121,7 @@ All automated test scripts live in `package.json`:
 - `test:circular` – checks the source for circular dependencies using `dpdm`.
 - `prepare-it-tests` – no-op hook called by the shared CI workflows (`npm run prepare-it-tests --if-present`) before any test/coverage run; repositories whose integration tests need backing infrastructure implement it to boot that infra.
 - `coverage` – wipes previous coverage JSON files and runs the full test suite with the coverage-specific Jest config to emit reports and badges.
+- The voice suites under `tests/unit/voice` and `tests/integration/voice` run hermetically by default (in-process remote stub, mocked model). The live suites are opt-in and skipped unless the matching environment variable is set: `VOICE_LIVE_LOCAL=1` for the real local Whistle model after `npm run voice:install`, `VOICE_LIVE_REMOTE=1` with `VOICE_LIVE_ENDPOINT` (and optionally `VOICE_LIVE_MODEL`/`VOICE_LIVE_API_KEY`) for a real endpoint, and `VOICE_LIVE_SERVICE=1` for the managed service lifecycle on Linux and macOS. The `Voice Live Tests` GitHub workflow runs the local and remote suites on a manual dispatch or a nightly schedule.
 
 ## Linting
 
@@ -299,6 +312,8 @@ repository-root
 │   │───for-os-install.mjs         <-- Materializes the addon into node_modules
 │   │───for-os-integration.mjs     <-- Real native tray/notification integration check
 │   │───for-os-integrity.mjs       <-- Records/verifies the native source pin
+│   │───voice-integrity.mjs        <-- Records/verifies the voice optional-dependency integrity manifest
+│   │───install-superwhisper.mjs   <-- Installs the macOS Superwhisper engine helper
 │   └───lib/native.mjs             <-- Shared verification/build/install plumbing
 └───dist
 │   │   ...                         <-- Dinamically generated folder containing the bundles for distribution
@@ -311,11 +326,12 @@ repository-root
 │
 └───src
 │   │   ...                         <-- Source code for this repository
+│   └───voice                       <-- Voice dictation CLI, engines, service mode and ./voice export
 │
 └───tests
 │   │───bundling                    <-- Tests the result of the produced bundle
-│   │───unit                        <-- Unit tests
-│   └───integration                 <-- Integration tests
+│   │───unit                        <-- Unit tests (including unit/voice)
+│   └───integration                 <-- Integration tests (including integration/voice and its live opt-in suites)
 │
 └───workdocs                        <-- Folder with all pre-compiled documentation
     │───assets                      <-- Documentation asset folder
