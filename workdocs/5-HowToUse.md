@@ -222,3 +222,36 @@ The `.github/workflows/voice-live.yml` workflow runs the live suites on a manual
 dispatch, and nightly only when the `VOICE_LIVE_LOCAL` / `VOICE_LIVE_REMOTE`
 repository variables are `true`; the remote suite needs the
 `VOICE_LIVE_ENDPOINT`, `VOICE_LIVE_MODEL` and `VOICE_LIVE_API_KEY` secrets.
+
+#### FAQ and known issues
+
+- **Where do the tray/notification exports come from?** `TrayIcon`, `TRAY_ICON_BASE64`,
+  `NotificationCenter`, the native loader/types/icons and errors are exported from the package
+  root. Voice APIs are only available from `@decaf-ts/for-os/voice`; the `for-os` binary is
+  `./lib/cjs/bin/cli.cjs`.
+- **Install/build fails for the native addon.** `postinstall` runs the install script and builds
+  the vendored Rust crate from source (no prebuilt binary is downloaded). Run
+  `npm run for-os:init` (or `for-os:init:check`) to verify the Rust toolchain and platform build
+  dependencies, or `npm run for-os:install:required` to require a build. `npm run build` alone
+  does not build the native addon unless it is already present.
+- **No tray icon or notification appears on Linux.** A graphical desktop/session bus is required
+  and the addon must be built for the current platform. Use `npm run for-os:smoke` /
+  `npm run for-os:buttons` to exercise tray and notification buttons.
+- **Notification buttons do nothing on macOS/Windows.** Native action-button delivery is
+  Linux-only (`notify-send --wait`); macOS and Windows show a plain notification. Use tray menu
+  actions there.
+- **Voice hotkey or recording does not start.** Run `npm run voice:install` to install the
+  optional `cactus-needle` and `uiohook-napi` packages, build the package (`npm run build`),
+  check `for-os voice engines` for availability, and ensure `ffmpeg` is on `PATH`. A second
+  foreground/service instance is refused by the per-user lock file.
+- **Where does the remote API key go in service mode?** `voice service install` refuses
+  `--api-key`; use `VOICE_API_KEY` or `"apiKey"` in the JSON config (stored in the `0600`
+  snapshot). Keys are never written to the unit file, argv or logs.
+- **Managed service is unavailable on Windows.** `voice service install` prints startup-entry /
+  Scheduled Task guidance and changes nothing. Linux requires a running user systemd; otherwise
+  it fails with explicit `nohup for-os voice ... &` guidance.
+- **`npm run test:all` does not call a real model or network.** The default suite is hermetic;
+  local/remote live suites and the live service test are opt-in via `VOICE_LIVE_LOCAL=1`,
+  `VOICE_LIVE_REMOTE=1`, or `VOICE_LIVE_SERVICE=1`.
+- **`VERSION` shows `##VERSION##`.** The placeholder is replaced during the build; use a built
+  artifact or the `for-os --version` output from a published package.
