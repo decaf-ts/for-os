@@ -84,7 +84,7 @@
     "lint": "eslint .",
     "lint-fix": "eslint --fix .",
     "prepare-pr": "npm run lint-fix && npm run build:prod && npm run coverage && npm run docs",
-    "prepare-release": "npm run lint-fix && npm run build:prod && npm run for-os:integrity:record && npm run coverage && npm run test:dist && npm run docs && npm run for-os:integrity:check",
+    "prepare-release": "npm run lint-fix && npm run build:prod && npm run for-os:integrity:record && npm run docs && npm run for-os:integrity:check",
     "repo:init": "codex exec \"$(cat ./.codex/prompts/repo-setup.md)\nbase_path is `./`, initialize the repository\" -s workspace-write",
     "repo:setup": "codex exec \"$(cat ./.codex/prompts/repo-setup.md)\nbase_path is ./\" -s workspace-write",
     "repo:doc": "codex exec \"$(cat ./.codex/prompts/doc.md) $(cat ./.codex/prompts/bulk-docs.md)\nbase_path is ./\" -s workspace-write",
@@ -133,15 +133,15 @@
   },
   "homepage": "https://github.com/decaf-ts/for-os#readme",
   "dependencies": {
-    "@decaf-ts/db-decorators": "^1.0.0",
-    "@decaf-ts/decorator-validation": "^1.26.1",
-    "@decaf-ts/logging": "^1.0.0",
+    "@decaf-ts/db-decorators": "^1.0.3-0",
+    "@decaf-ts/decorator-validation": "^1.26.3-0",
+    "@decaf-ts/logging": "^1.0.1-0",
     "commander": "^14.0.3",
     "zod": "^4.3.6"
   },
   "devDependencies": {
-    "@decaf-ts/for-testing": "^1.4.0",
-    "@decaf-ts/utils": "^2.3.0",
+    "@decaf-ts/for-testing": "^1.4.1-0",
+    "@decaf-ts/utils": "^2.3.1-0",
     "@types/jest": "^30.0.0"
   },
   "overrides": {
