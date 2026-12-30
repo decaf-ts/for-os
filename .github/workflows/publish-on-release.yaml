@@ -131,6 +131,16 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - run: npm ci
+      - run: npm run build:prod
       - run: npm run for-os:package:check
+      - name: Determine npm dist-tag
+        id: npm-tag
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [[ "$version" == *-* ]]; then
+            echo "tag=prerelease" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+          fi
       - name: Publish package with npm trusted publishing
-        run: npm publish --provenance --access public
+        run: npm publish --provenance --access public --tag "${{ steps.npm-tag.outputs.tag }}"
