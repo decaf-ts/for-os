@@ -17,8 +17,9 @@
  * - The resolved entry must lie — after symlink resolution — inside a
  *   `node_modules` directory of a trusted chain, and the whole package
  *   tree is hash-verified against the integrity manifest before the first
- *   dynamic import. Failures are fail-closed with the `voice:install`
- *   remediation hint.
+ *   dynamic import. Dependencies npm nests inside the package tree are
+ *   verified against their own pinned manifest entries. Failures are
+ *   fail-closed with the `voice:install` remediation hint.
  * - Residual risk: hash verification and the dynamic `import()` are not
  *   atomic, so a file could in principle change between both steps; the
  *   trusted-tree containment check and the once-per-process verification

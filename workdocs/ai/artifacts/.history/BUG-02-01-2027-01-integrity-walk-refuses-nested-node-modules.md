@@ -2,6 +2,11 @@
 author: claude-code/claude-sonnet-5-6
 session: 77ffd7db-7a3d-4ea5-a79a-179e57ecc6d4
 date: 2027-01-02
+resolved_by: "claude-code/neutron-1m"
+resolved_session: "549ae27d"
+resolved_at: "2027-01-02"
+resolution: "fixed"
+resolution_note: "Manifest now pins cactus-needle and uiohook-napi runtime dependency closures; nested node_modules packages are verified against their own manifest entry (name, version, file digests), refusing unlisted or altered nested files."
 ---
 
 # BUG: the integrity check refuses `cactus-needle` when npm nests a dependency under it

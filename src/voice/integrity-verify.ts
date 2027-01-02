@@ -13,12 +13,14 @@
  * downloaded model file against the artifact pin recorded below (defense in
  * depth: cactus-needle@0.3.0 performs the same verification internally).
  *
- * Manifest scope: the direct optional packages only — they are the code
- * that decides which native binaries load (`uiohook-napi` prebuilds)
- * and which URLs are fetched
- * (`cactus-needle`). Their pure-JS transitive dependencies are not pinned
- * here; they are covered by npm registry integrity at install time and by
- * the weekly `voice-supply-chain.yml` osv-scanner jobs.
+ * Manifest scope: the direct optional packages plus their runtime
+ * dependency closure — the direct packages decide which native binaries
+ * load (`uiohook-napi` prebuilds) and which URLs are fetched
+ * (`cactus-needle`), and npm may nest a dependency copy inside their
+ * `node_modules` when the consumer resolves a different version. Any nested
+ * copy Node would load is verified against its own pinned entry; copies
+ * outside the package tree remain covered by npm registry integrity at
+ * install time and by the weekly `voice-supply-chain.yml` osv-scanner jobs.
  * @module for-os.voice.integrity-verify
  */
 import { createHash } from "node:crypto";
@@ -65,6 +67,51 @@ function sha512File(filePath: string): string {
 }
 
 /**
+ * Flattens the runtime dependency closure declared on a manifest entry,
+ * keyed by `name@version`. Nested packages physically installed by npm
+ * inside a pinned package tree are matched against this closure.
+ */
+function collectDependencyClosure(
+  entry: VoicePackageIntegrity,
+  closure = new Map<string, VoicePackageIntegrity>(),
+  visiting = new Set<string>()
+): Map<string, VoicePackageIntegrity> {
+  for (const dependency of entry.dependencies ?? []) {
+    const key = `${dependency.name}@${dependency.version}`;
+    if (visiting.has(key)) continue;
+    closure.set(key, dependency);
+    visiting.add(key);
+    collectDependencyClosure(dependency, closure, visiting);
+  }
+  return closure;
+}
+
+/** Reads and validates one package.json identity against a manifest entry. */
+function assertPackageIdentity(
+  manifestName: string,
+  entry: VoicePackageIntegrity,
+  packageDir: string,
+  label: string
+): void {
+  let pkg: { name?: string; version?: string };
+  try {
+    pkg = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")) as {
+      name?: string;
+      version?: string;
+    };
+  } catch (error) {
+    throw new InternalError(
+      `Integrity check for "${manifestName}" failed: cannot read package.json${label} in ${packageDir} (${String(error)}). Re-run \`npm run voice:install\`.`
+    );
+  }
+  if (pkg.name !== entry.name || pkg.version !== entry.version) {
+    throw new InternalError(
+      `Integrity check for "${manifestName}" failed: installed ${pkg.name ?? "?"}@${pkg.version ?? "?"}${label} does not match the pinned ${entry.name}@${entry.version}. Re-run \`npm run voice:install\`; if the pin itself should move, review the upstream changes first, then regenerate the manifest with \`npm run voice:integrity:record\`.`
+    );
+  }
+}
+
+/**
  * Verifies one installed optional voice package against its manifest
  * entry, before any of its code is imported: the package.json version must
  * match the pin exactly, every file in the package tree must be listed
@@ -72,6 +119,12 @@ function sha512File(filePath: string): string {
  * unlisted file may exist, symlinks are rejected outright, and any
  * unlisted native executable (`.node`/`.so`/`.dylib`/`.dll`) fails closed
  * even before the hash comparison would catch it.
+ *
+ * npm may nest a conflicting runtime dependency inside the package's
+ * `node_modules`. Because Node resolves (and loads) that nested copy first,
+ * it is verified against its own pinned dependency entry (name, version and
+ * every file digest) instead of being skipped; a nested package that is not
+ * listed, or any altered/unlisted file inside it, is refused.
  *
  * @param {VoicePackageIntegrity} manifest manifest entry for the package
  * @param {string} packageDir absolute path of the installed package
@@ -83,76 +136,166 @@ export async function verifyPackageIntegrity(
   manifest: VoicePackageIntegrity,
   packageDir: string
 ): Promise<void> {
-  let pkg: { name?: string; version?: string };
-  try {
-    pkg = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")) as {
-      name?: string;
-      version?: string;
-    };
-  } catch (error) {
-    throw new InternalError(
-      `Integrity check for "${manifest.name}" failed: cannot read package.json in ${packageDir} (${String(error)}). Re-run \`npm run voice:install\`.`
-    );
-  }
-  if (pkg.name !== manifest.name || pkg.version !== manifest.version) {
-    throw new InternalError(
-      `Integrity check for "${manifest.name}" failed: installed ${pkg.name ?? "?"}@${pkg.version ?? "?"} does not match the pinned ${manifest.name}@${manifest.version}. Re-run \`npm run voice:install\`; if the pin itself should move, review the upstream changes first, then regenerate the manifest with \`npm run voice:integrity:record\`.`
-    );
-  }
+  const closure = collectDependencyClosure(manifest);
+  verifyPackageTree(manifest, manifest, packageDir, packageDir, closure, 0);
+}
+
+/**
+ * Recursively verifies a package tree (and any nested dependency packages
+ * under its `node_modules` directories) against one manifest entry.
+ */
+function verifyPackageTree(
+  rootManifest: VoicePackageIntegrity,
+  entry: VoicePackageIntegrity,
+  packageDir: string,
+  rootDir: string,
+  closure: Map<string, VoicePackageIntegrity>,
+  startDepth: number
+): void {
+  const label =
+    entry === rootManifest ? "" : ` for nested dependency ${entry.name}@${entry.version}`;
+  assertPackageIdentity(rootManifest.name, entry, packageDir, label);
 
   const observed = new Map<string, string>();
   const walk = (dir: string, depth: number): void => {
     if (depth > maxPackageDepth) {
       throw new InternalError(
-        `Integrity check for "${manifest.name}" failed: package tree under ${packageDir} is deeper than ${maxPackageDepth} levels.`
+        `Integrity check for "${rootManifest.name}" failed: package tree under ${packageDir} is deeper than ${maxPackageDepth} levels.`
       );
     }
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
+    for (const child of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, child.name);
       const relativePath = path.relative(packageDir, full).split(path.sep).join("/");
-      if (entry.isSymbolicLink()) {
+      if (child.isSymbolicLink()) {
         throw new InternalError(
-          `Integrity check for "${manifest.name}" failed: unexpected symlink ${relativePath} in ${packageDir}. Re-run \`npm run voice:install\`.`
+          `Integrity check for "${rootManifest.name}" failed: unexpected symlink ${relativePath} in ${packageDir}. Re-run \`npm run voice:install\`.`
         );
       }
-      if (entry.isDirectory()) {
+      if (child.isDirectory()) {
+        if (child.name === "node_modules") {
+          verifyNestedNodeModules(rootManifest, full, rootDir, closure, depth + 1);
+          continue;
+        }
         walk(full, depth + 1);
         continue;
       }
-      if (!entry.isFile()) {
+      if (!child.isFile()) {
         throw new InternalError(
-          `Integrity check for "${manifest.name}" failed: unexpected non-file entry ${relativePath} in ${packageDir}.`
+          `Integrity check for "${rootManifest.name}" failed: unexpected non-file entry ${relativePath} in ${packageDir}.`
         );
       }
-      if (!manifest.files[relativePath] && nativeExecutableExtensions.has(path.extname(entry.name))) {
+      if (!entry.files[relativePath] && nativeExecutableExtensions.has(path.extname(child.name))) {
         throw new InternalError(
-          `Integrity check for "${manifest.name}" failed: unlisted native executable ${relativePath} in ${packageDir} (possible planted binary). Re-run \`npm run voice:install\` and investigate before retrying.`
+          `Integrity check for "${rootManifest.name}" failed: unlisted native executable ${relativePath} in ${packageDir} (possible planted binary). Re-run \`npm run voice:install\` and investigate before retrying.`
         );
       }
       observed.set(relativePath, sha512File(full));
     }
   };
-  walk(packageDir, 0);
+  walk(packageDir, startDepth);
 
+  const prefix = entry === rootManifest ? "" : `nested dependency ${entry.name}@${entry.version}: `;
   for (const [relativePath, digest] of observed) {
-    const expected = manifest.files[relativePath];
+    const expected = entry.files[relativePath];
     if (expected === undefined) {
       throw new InternalError(
-        `Integrity check for "${manifest.name}" failed: unlisted file ${relativePath} in ${packageDir}. Re-run \`npm run voice:install\`; if the upstream package legitimately changed, review the diff and regenerate the manifest with \`npm run voice:integrity:record\`.`
+        `Integrity check for "${rootManifest.name}" failed: ${prefix}unlisted file ${relativePath} in ${packageDir}. Re-run \`npm run voice:install\`; if the upstream package legitimately changed, review the diff and regenerate the manifest with \`npm run voice:integrity:record\`.`
       );
     }
     if (expected !== digest) {
       throw new InternalError(
-        `Integrity check for "${manifest.name}" failed: ${relativePath} in ${packageDir} does not match the pinned SHA-512. Do not retry blindly — re-run \`npm run voice:install\` and investigate before retrying.`
+        `Integrity check for "${rootManifest.name}" failed: ${prefix}${relativePath} in ${packageDir} does not match the pinned SHA-512. Do not retry blindly — re-run \`npm run voice:install\` and investigate before retrying.`
       );
     }
   }
-  for (const relativePath of Object.keys(manifest.files)) {
+  for (const relativePath of Object.keys(entry.files)) {
     if (!observed.has(relativePath)) {
       throw new InternalError(
-        `Integrity check for "${manifest.name}" failed: pinned file ${relativePath} is missing from ${packageDir}. Re-run \`npm run voice:install\`.`
+        `Integrity check for "${rootManifest.name}" failed: ${prefix}pinned file ${relativePath} is missing from ${packageDir}. Re-run \`npm run voice:install\`.`
       );
     }
+  }
+}
+
+/**
+ * Verifies a nested `node_modules` directory inside a package tree: every
+ * package directory found there must be pinned in the manifest dependency
+ * closure and is verified against its own entry. Any other entry (files,
+ * symlinks, unlisted or mismatched packages) fails closed.
+ */
+function verifyNestedNodeModules(
+  rootManifest: VoicePackageIntegrity,
+  nodeModulesDir: string,
+  rootDir: string,
+  closure: Map<string, VoicePackageIntegrity>,
+  depth: number
+): void {
+  const relativeToRoot = (target: string): string =>
+    path.relative(rootDir, target).split(path.sep).join("/");
+  const verifyPackageDir = (packageName: string, packageDir: string): void => {
+    let pkg: { name?: string; version?: string };
+    try {
+      pkg = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")) as {
+        name?: string;
+        version?: string;
+      };
+    } catch (error) {
+      throw new InternalError(
+        `Integrity check for "${rootManifest.name}" failed: cannot read package.json for nested entry ${relativeToRoot(packageDir)} in ${nodeModulesDir} (${String(error)}). Re-run \`npm run voice:install\`.`
+      );
+    }
+    if (pkg.name !== packageName) {
+      throw new InternalError(
+        `Integrity check for "${rootManifest.name}" failed: nested entry ${relativeToRoot(packageDir)} in ${nodeModulesDir} declares package "${pkg.name ?? "?"}" instead of "${packageName}". Re-run \`npm run voice:install\`.`
+      );
+    }
+    const pinned = closure.get(`${pkg.name}@${pkg.version ?? "?"}`);
+    if (!pinned) {
+      const otherVersions = [...closure.values()]
+        .filter((dependency) => dependency.name === pkg.name)
+        .map((dependency) => dependency.version);
+      if (otherVersions.length) {
+        throw new InternalError(
+          `Integrity check for "${rootManifest.name}" failed: nested dependency ${pkg.name}@${pkg.version ?? "?"} in ${relativeToRoot(packageDir)} does not match the pinned ${pkg.name}@${otherVersions.join("/")}. Re-run \`npm run voice:install\`; if the pin itself should move, review the upstream changes first, then regenerate the manifest with \`npm run voice:integrity:record\`.`
+        );
+      }
+      throw new InternalError(
+        `Integrity check for "${rootManifest.name}" failed: unlisted nested dependency ${pkg.name}@${pkg.version ?? "?"} at ${relativeToRoot(packageDir)}. Re-run \`npm run voice:install\` and investigate before retrying.`
+      );
+    }
+    verifyPackageTree(rootManifest, pinned, packageDir, rootDir, closure, depth);
+  };
+
+  for (const child of readdirSync(nodeModulesDir, { withFileTypes: true })) {
+    const childPath = path.join(nodeModulesDir, child.name);
+    if (child.isSymbolicLink()) {
+      throw new InternalError(
+        `Integrity check for "${rootManifest.name}" failed: unexpected symlink ${relativeToRoot(childPath)} in nested node_modules. Re-run \`npm run voice:install\`.`
+      );
+    }
+    if (!child.isDirectory()) {
+      throw new InternalError(
+        `Integrity check for "${rootManifest.name}" failed: unexpected entry ${relativeToRoot(childPath)} in nested node_modules. Re-run \`npm run voice:install\` and investigate before retrying.`
+      );
+    }
+    if (child.name.startsWith("@")) {
+      for (const scoped of readdirSync(childPath, { withFileTypes: true })) {
+        const scopedPath = path.join(childPath, scoped.name);
+        if (scoped.isSymbolicLink()) {
+          throw new InternalError(
+            `Integrity check for "${rootManifest.name}" failed: unexpected symlink ${relativeToRoot(scopedPath)} in nested node_modules. Re-run \`npm run voice:install\`.`
+          );
+        }
+        if (!scoped.isDirectory()) {
+          throw new InternalError(
+            `Integrity check for "${rootManifest.name}" failed: unexpected file ${relativeToRoot(scopedPath)} in nested node_modules. Re-run \`npm run voice:install\` and investigate before retrying.`
+          );
+        }
+        verifyPackageDir(`${child.name}/${scoped.name}`, scopedPath);
+      }
+      continue;
+    }
+    verifyPackageDir(child.name, childPath);
   }
 }
 

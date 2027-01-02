@@ -1,8 +1,10 @@
 import { InternalError } from "@decaf-ts/db-decorators";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { VOICE_OPTIONAL_PACKAGES } from "../../../src/voice/integrity";
 import { verifyPackageIntegrity } from "../../../src/voice/integrity-verify";
 import { loadOptionalModule, trustedAnchorRoots, trustedNodeModulesRoots } from "../../../src/voice/optional";
@@ -424,6 +426,198 @@ describe("verifyPackageIntegrity", () => {
       await expect(
         verifyPackageIntegrity(manifest, join(tree.nodeModules, "some-package"))
       ).rejects.toThrow(/unexpected symlink link/);
+    } finally {
+      cleanupTree(tree);
+    }
+  });
+});
+
+describe("verifyPackageIntegrity with npm-nested dependencies", () => {
+  function digestOf(file: string): string {
+    return createHash("sha512").update(readFileSync(file)).digest("hex");
+  }
+
+  type NestedTree = FakePackageTree & {
+    packageDir: string;
+    providerDir: string;
+    manifest: Parameters<typeof verifyPackageIntegrity>[0];
+  };
+
+  /**
+   * Simulates the layout npm produces when a consumer resolves
+   * `@ai-sdk/provider` 4 at the top level: cactus-needle gets its own
+   * nested `node_modules/@ai-sdk/provider` 3.0.19 copy.
+   */
+  function buildNestedTree(): NestedTree {
+    const root = mkdtempSync(join(tmpdir(), "voice-nested-test-"));
+    const nodeModules = join(root, "node_modules");
+    const packageDir = join(nodeModules, "cactus-needle");
+    const providerDir = join(packageDir, "node_modules", "@ai-sdk", "provider");
+    mkdirSync(join(packageDir, "dist"), { recursive: true });
+    mkdirSync(join(providerDir, "dist"), { recursive: true });
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "test-anchor" }));
+    writeFileSync(
+      join(packageDir, "package.json"),
+      JSON.stringify({
+        name: "cactus-needle",
+        version: "0.3.0",
+        main: "dist/index.cjs",
+      })
+    );
+    const entry = join(packageDir, "dist", "index.cjs");
+    writeFileSync(entry, 'module.exports = require("@ai-sdk/provider");\n');
+    writeFileSync(
+      join(providerDir, "package.json"),
+      JSON.stringify({
+        name: "@ai-sdk/provider",
+        version: "3.0.19",
+        main: "dist/index.cjs",
+      })
+    );
+    writeFileSync(
+      join(providerDir, "dist", "index.cjs"),
+      "module.exports = { value: 42 };\n"
+    );
+    writeFileSync(join(providerDir, "CHANGELOG.md"), "# changelog\n");
+    const manifest: Parameters<typeof verifyPackageIntegrity>[0] = {
+      name: "cactus-needle",
+      version: "0.3.0",
+      files: {
+        "package.json": digestOf(join(packageDir, "package.json")),
+        "dist/index.cjs": digestOf(entry),
+      },
+      dependencies: [
+        {
+          name: "@ai-sdk/provider",
+          version: "3.0.19",
+          files: {
+            "package.json": digestOf(join(providerDir, "package.json")),
+            "dist/index.cjs": digestOf(join(providerDir, "dist", "index.cjs")),
+            "CHANGELOG.md": digestOf(join(providerDir, "CHANGELOG.md")),
+          },
+        },
+      ],
+    };
+    return {
+      root,
+      anchor: join(root, "package.json"),
+      nodeModules,
+      entry,
+      packageDir,
+      providerDir,
+      manifest,
+    };
+  }
+
+  it("accepts the nested layout when the nested dependency matches its manifest entry", async () => {
+    const tree = buildNestedTree();
+    try {
+      await expect(verifyPackageIntegrity(tree.manifest, tree.packageDir)).resolves.toBeUndefined();
+    } finally {
+      cleanupTree(tree);
+    }
+  });
+
+  it("loads a package that imports a verified nested dependency", async () => {
+    const tree = buildNestedTree();
+    try {
+      // Loads the resolved entry with Node's resolver (like the production
+      // dynamic import), so the entry's require("@ai-sdk/provider") picks the
+      // nested copy under cactus-needle/node_modules.
+      const requireFromAnchor = createRequire(tree.anchor);
+      const importModule = jest.fn(async (specifier: string) =>
+        requireFromAnchor(fileURLToPath(specifier))
+      );
+
+      const module = await loadOptionalModule<{ value: number }>("cactus-needle", {
+        anchors: () => [tree.anchor],
+        trustedNodeModules: () => [tree.nodeModules],
+        verifyIntegrity: async (_name, dir) => verifyPackageIntegrity(tree.manifest, dir),
+        importModule,
+      });
+
+      expect(module).toEqual({ value: 42 });
+      expect(importModule).toHaveBeenCalledWith(entryUrl(tree));
+    } finally {
+      cleanupTree(tree);
+    }
+  });
+
+  it("still refuses an altered file inside the nested dependency", async () => {
+    const tree = buildNestedTree();
+    try {
+      writeFileSync(join(tree.providerDir, "CHANGELOG.md"), "# tampered\n");
+      await expect(
+        verifyPackageIntegrity(tree.manifest, tree.packageDir)
+      ).rejects.toThrow(
+        /nested dependency @ai-sdk\/provider@3\.0\.19: CHANGELOG\.md .* does not match the pinned SHA-512/
+      );
+    } finally {
+      cleanupTree(tree);
+    }
+  });
+
+  it("still refuses an unlisted file inside the nested dependency", async () => {
+    const tree = buildNestedTree();
+    try {
+      writeFileSync(join(tree.providerDir, "dist", "extra.js"), "export const evil = true;\n");
+      await expect(
+        verifyPackageIntegrity(tree.manifest, tree.packageDir)
+      ).rejects.toThrow(
+        /nested dependency @ai-sdk\/provider@3\.0\.19: unlisted file dist\/extra\.js/
+      );
+    } finally {
+      cleanupTree(tree);
+    }
+  });
+
+  it("refuses a nested dependency that is not pinned in the manifest", async () => {
+    const tree = buildNestedTree();
+    try {
+      const rogueDir = join(tree.packageDir, "node_modules", "left-pad");
+      mkdirSync(rogueDir, { recursive: true });
+      writeFileSync(
+        join(rogueDir, "package.json"),
+        JSON.stringify({ name: "left-pad", version: "1.0.0" })
+      );
+      await expect(
+        verifyPackageIntegrity(tree.manifest, tree.packageDir)
+      ).rejects.toThrow(/unlisted nested dependency left-pad@1\.0\.0/);
+    } finally {
+      cleanupTree(tree);
+    }
+  });
+
+  it("refuses a nested dependency whose version differs from the pin", async () => {
+    const tree = buildNestedTree();
+    try {
+      const pkgPath = join(tree.providerDir, "package.json");
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string };
+      pkg.version = "4.0.0";
+      writeFileSync(pkgPath, JSON.stringify(pkg));
+      await expect(
+        verifyPackageIntegrity(tree.manifest, tree.packageDir)
+      ).rejects.toThrow(/nested dependency @ai-sdk\/provider@4\.0\.0 .* does not match the pinned @ai-sdk\/provider@3\.0\.19/);
+    } finally {
+      cleanupTree(tree);
+    }
+  });
+
+  it("refuses to load when the nested dependency was tampered with", async () => {
+    const tree = buildNestedTree();
+    try {
+      writeFileSync(join(tree.providerDir, "dist", "index.cjs"), "module.exports = { value: 666 };\n");
+      const importModule = jest.fn();
+
+      await expect(
+        loadOptionalModule("cactus-needle", {
+          anchors: () => [tree.anchor],
+          trustedNodeModules: () => [tree.nodeModules],
+          verifyIntegrity: async (_name, dir) => verifyPackageIntegrity(tree.manifest, dir),
+          importModule,
+        })
+      ).rejects.toThrow(/nested dependency @ai-sdk\/provider@3\.0\.19: dist\/index\.cjs .* does not match the pinned SHA-512/);
+      expect(importModule).not.toHaveBeenCalled();
     } finally {
       cleanupTree(tree);
     }

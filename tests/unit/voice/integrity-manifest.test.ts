@@ -38,4 +38,15 @@ describe("voice integrity manifest generator", () => {
     expect(rendered).toContain("\n * @module for-os.voice.integrity\n");
     expect(rendered).not.toContain("with-ai.cli.voice");
   });
+
+  it("pins the runtime dependency closure of each optional package", () => {
+    const cactus = VOICE_OPTIONAL_PACKAGES.find((entry) => entry.name === "cactus-needle");
+    const provider = cactus?.dependencies?.find((entry) => entry.name === "@ai-sdk/provider");
+    const uiohook = VOICE_OPTIONAL_PACKAGES.find((entry) => entry.name === "uiohook-napi");
+
+    expect(provider?.files["package.json"]).toBeDefined();
+    expect(provider?.dependencies?.map((entry) => entry.name)).toContain("json-schema");
+    expect(cactus?.dependencies?.map((entry) => entry.name)).toContain("@types/json-schema");
+    expect(uiohook?.dependencies?.map((entry) => entry.name)).toContain("node-gyp-build");
+  });
 });
